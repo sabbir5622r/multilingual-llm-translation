@@ -8,8 +8,8 @@ import yaml
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["freeze", "prepare", "translate", "build", "tokens", "evaluate", "audit", "analyze", "budget"])
-    parser.add_argument("--config", default="configs/pilot.lock.json")
-    parser.add_argument("--output", default="configs/pilot.lock.json")
+    parser.add_argument("--config", default="configs/main_bn.lock.json")
+    parser.add_argument("--output", default="configs/config.lock.json")
     parser.add_argument("--model", default="qwen")
     parser.add_argument("--dataset", default="belebele")
     parser.add_argument("--language", default="bn")

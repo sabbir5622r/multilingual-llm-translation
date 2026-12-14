@@ -21,7 +21,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_component_construction(self):
         with tempfile.TemporaryDirectory() as directory:
-            config = {"root": directory, "phase": "pilot", "seed": 42, "translation_groups": 1, "control_groups": 1,
+            config = {"root": directory, "phase": "test", "seed": 42, "translation_groups": 1, "control_groups": 1,
                       "instruction_languages": ["en", "bn"], "datasets": {"belebele": {}}, "languages": {"bn": {}}, "translators": {"test": {"revision": "fixed"}}}
             base, _ = paths(config)
             target = {"id": "1", "group": "g", "a": "passage_L", "b": "question_L", "options": ["l1", "l2", "l3", "l4"], "gold": 1}
@@ -64,7 +64,7 @@ class AnalysisTests(unittest.TestCase):
             for track in ["aligned", "mt_test"]:
                 for example in range(4):
                     for i, condition in enumerate(["LL", "EL", "LE", "EE"]):
-                        rows.append({"model": model, "dataset": "xnli", "language": "hi", "track": track,
+                        rows.append({"model": model, "dataset": "xnli", "language": "bn", "track": track,
                                      "control": "main", "instruction": "en", "shift": 0, "example": str(example),
                                      "group": str(example // 2), "condition": condition, "gold": example % 3,
                                      "prediction": (example + (i % 2)) % 3, "correct": float(i % 2 == 0)})

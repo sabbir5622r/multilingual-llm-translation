@@ -3,7 +3,8 @@ venv/
 __pycache__/
 *.py[cod]
 
-data/
+data/*
+!data/README.md
 results/
 .cache/
 .ipynb_checkpoints/

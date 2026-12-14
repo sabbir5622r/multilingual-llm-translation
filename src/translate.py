@@ -1,3 +1,4 @@
+import re
 import time
 
 from src.common import atomic_json, choose_groups, paths, read_json, read_rows
@@ -35,13 +36,66 @@ def translate(config, system, device):
                         with torch.inference_mode():
                             output = model.generate(**inputs, forced_bos_token_id=target_token, do_sample=False, num_beams=1, max_new_tokens=spec["max_new_tokens"])
                         ids = output[0].tolist()
+                        split_chunks = 0
+
+                        def translate_piece(piece, depth=0):
+                            nonlocal split_chunks
+                            piece_inputs = tokenizer(
+                                piece, return_tensors="pt", truncation=False
+                            ).to(device)
+                            with torch.inference_mode():
+                                piece_ids = model.generate(
+                                    **piece_inputs,
+                                    forced_bos_token_id=target_token,
+                                    forced_eos_token_id=None,
+                                    do_sample=False,
+                                    num_beams=4,
+                                    max_new_tokens=spec["max_new_tokens"],
+                                )[0].tolist()
+                            if piece_ids[-1] == tokenizer.eos_token_id:
+                                decoded = tokenizer.decode(
+                                    piece_ids, skip_special_tokens=True
+                                ).strip()
+                                if decoded:
+                                    split_chunks += 1
+                                    return decoded
+                            return split_and_translate(piece, depth + 1)
+
+                        def split_and_translate(piece, depth):
+                            words = piece.split()
+                            if depth > 6 or len(words) < 2:
+                                raise ValueError(f"Chunk translation failed: {key}")
+                            boundaries = [
+                                match.end()
+                                for match in re.finditer(r"[।.!?]+\s+", piece)
+                                if piece[match.end():].strip()
+                            ]
+                            if boundaries:
+                                cut = min(
+                                    boundaries,
+                                    key=lambda position: abs(position - len(piece) / 2),
+                                )
+                                left = piece[:cut].strip()
+                                right = piece[cut:].strip()
+                            else:
+                                middle = len(words) // 2
+                                left = " ".join(words[:middle])
+                                right = " ".join(words[middle:])
+                            return (
+                                translate_piece(left, depth)
+                                + " "
+                                + translate_piece(right, depth)
+                            )
+
                         if ids[-1] != tokenizer.eos_token_id:
-                            raise ValueError("Translation reached token limit without EOS")
-                        result = tokenizer.decode(ids, skip_special_tokens=True).strip()
+                            result = split_and_translate(text, 0)
+                        else:
+                            result = tokenizer.decode(ids, skip_special_tokens=True).strip()
                         if not result:
                             raise ValueError("Empty translation")
                         cache[key] = {"status": "ok", "translation": result, "source": text, "language": language, "system": system,
-                                      "revision": spec["revision"], "input_tokens": inputs.input_ids.shape[1], "output_tokens": len(ids), "seconds": time.perf_counter() - start}
+                                      "revision": spec["revision"], "input_tokens": inputs.input_ids.shape[1], "output_tokens": len(ids),
+                                      "split_chunks": split_chunks, "seconds": time.perf_counter() - start}
                     except Exception as error:
                         cache[key] = {"status": "error", "error": str(error)}
                         atomic_json(path, cache)

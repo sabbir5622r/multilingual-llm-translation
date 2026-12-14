@@ -223,25 +223,25 @@ def plot_track_gap(scores, directory):
     save_figure(figure, directory, "08_released_vs_nllb")
 
 
-def plot_translation_replication(scores, directory):
-    selected = main_rows(scores)
-    selected = selected[(selected.dataset == "belebele") & selected.track.isin(["mt_nllb", "mt_m2m"])]
-    models = [model for model in MODELS if "mt_m2m" in set(selected[selected.model == model].track)]
-    if not models:
+def plot_translation_replication(comparison, directory):
+    if comparison.empty:
         return
-    figure, axes = plt.subplots(1, len(models), figsize=(11.5, 4.3), sharey=True, layout="constrained")
-    axes = np.atleast_1d(axes)
-    for axis, model in zip(axes, models, strict=True):
-        for track in ("mt_nllb", "mt_m2m"):
-            part = selected[(selected.model == model) & (selected.track == track)].set_index("condition")
-            axis.plot(CONDITIONS, [100 * part.loc[c].accuracy for c in CONDITIONS], marker="o",
-                      linewidth=2.1, color=TRACK_COLORS[track], label=TRACK_NAMES[track])
-        axis.set_xlabel(MODEL_NAMES[model])
-        axis.set_ylim(20, 90)
-        axis.grid(axis="y", color="0.9")
-    axes[0].set_ylabel("Accuracy (%)")
-    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=2, frameon=False,
-                  bbox_to_anchor=(0.5, -0.04))
+    models = [model for model in ("qwen", "gemma") if model in set(comparison.model)]
+    figure, axis = plt.subplots(figsize=(9.8, 5.2), layout="constrained")
+    positions = np.arange(len(models))
+    for offset, condition in zip((-0.18, 0, 0.18), ("EL", "LE", "EE"), strict=True):
+        part = comparison[comparison.condition == condition].set_index("model")
+        center = 100 * np.array([part.loc[model].difference for model in models])
+        low = 100 * np.array([part.loc[model].low for model in models])
+        high = 100 * np.array([part.loc[model].high for model in models])
+        axis.errorbar(center, positions + offset, xerr=np.stack((center - low, high - center)),
+                      fmt="o", capsize=4, color=CONDITION_COLORS[condition], label=condition)
+    axis.axvline(0, color="0.5", linewidth=1)
+    axis.set_yticks(positions, [MODEL_NAMES[model] for model in models])
+    axis.invert_yaxis()
+    axis.set_xlabel("M2M100 minus NLLB accuracy (percentage points)")
+    axis.grid(axis="x", color="0.9")
+    axis.legend(frameon=False, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.18))
     save_figure(figure, directory, "09_translation_system_replication")
 
 
@@ -324,23 +324,24 @@ def plot_option_order(controls, directory):
 def plot_scoring_sensitivity(scoring, directory):
     if scoring.empty:
         return
-    pivot = scoring.pivot_table(index=["model", "dataset", "track", "condition"], columns="scorer", values="accuracy_pct").reset_index()
+    pivot = scoring.pivot_table(index=["model", "dataset", "track", "condition"],
+                                columns="scorer", values="accuracy_pct").reset_index()
     if not {"strict", "diagnostic"}.issubset(pivot.columns):
         return
     pivot["gain"] = pivot.diagnostic - pivot.strict
+    selected = pivot[pivot.dataset == "belebele"]
     figure, axes = plt.subplots(1, 2, figsize=(11.5, 4.7), sharey=True, layout="constrained")
-    for axis, dataset in zip(axes, DATASETS, strict=True):
-        part = pivot[pivot.dataset == dataset]
-        for model in MODELS:
-            row = part[part.model == model]
-            axis.scatter(row.strict, row.diagnostic, color=MODEL_COLORS[model], s=55, label=MODEL_NAMES[model], alpha=0.8)
-        limits = (20, 95)
-        axis.plot(limits, limits, linestyle=":", color="0.5")
-        axis.set_xlim(*limits)
-        axis.set_ylim(*limits)
-        axis.set_xlabel(f"{DATASET_NAMES[dataset]}\nStrict accuracy (%)")
-    axes[0].set_ylabel("Diagnostic accuracy (%)")
-    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=3, frameon=False,
+    for axis, model in zip(axes, ("qwen", "llama"), strict=True):
+        part = selected[selected.model == model]
+        for track in ("aligned", "mt_nllb"):
+            row = part[part.track == track].set_index("condition").reindex(CONDITIONS)
+            axis.plot(CONDITIONS, row.gain, marker="o", linewidth=2,
+                      color=TRACK_COLORS[track], label=TRACK_NAMES[track])
+        axis.axhline(0, color="0.5", linewidth=1)
+        axis.set_xlabel(MODEL_NAMES[model])
+        axis.grid(axis="y", color="0.9")
+    axes[0].set_ylabel("Diagnostic minus strict accuracy (points)")
+    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=2, frameon=False,
                   bbox_to_anchor=(0.5, -0.03))
     save_figure(figure, directory, "15_scoring_sensitivity")
 
@@ -458,7 +459,7 @@ def plot_tokens_latency(predictions, directory):
 
 
 def plot_compute(compute, directory):
-    main = compute[compute.track.isin(["aligned", "mt_nllb"])].groupby("model").agg(
+    main = compute.groupby("model").agg(
         gpu_hours=("gpu_device_hours", "sum"), elapsed=("elapsed_seconds", "sum")).reindex(MODELS)
     figure, axes = plt.subplots(1, 2, figsize=(11.5, 3.9), sharey=True, layout="constrained")
     positions = np.arange(len(MODELS))
@@ -501,7 +502,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     tables = {name: read_table(args.tables, f"{name}.csv") for name in (
         "condition_scores", "effects", "transitions", "model_comparisons", "control_comparisons",
-        "condition_agreement", "nli_label_accuracy", "length_bins", "error_overlap", "compute", "predictions")}
+        "condition_agreement", "nli_label_accuracy", "length_bins", "error_overlap", "compute", "predictions",
+        "translation_system_comparison")}
     optional = {name: read_table(args.tables, f"{name}.csv", required=False) for name in (
         "scoring_sensitivity_scores", "audit_summary", "audited_condition_scores")}
     plot_condition_accuracy(tables["condition_scores"], args.output)
@@ -510,7 +512,7 @@ def main():
     plot_rescue_harm(tables["effects"], args.output)
     plot_transitions(tables["transitions"], args.output)
     plot_track_gap(tables["condition_scores"], args.output)
-    plot_translation_replication(tables["condition_scores"], args.output)
+    plot_translation_replication(tables["translation_system_comparison"], args.output)
     plot_model_rankings(tables["condition_scores"], args.output)
     plot_invalid(tables["condition_scores"], args.output)
     plot_controls(tables["control_comparisons"], args.output, "removed", "12_removed_component_control", "Removed minus main")

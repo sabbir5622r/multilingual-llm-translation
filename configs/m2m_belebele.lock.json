@@ -1,0 +1,34 @@
+{
+  "seed": 42,
+  "root": ".",
+  "phase": "m2m_belebele",
+  "sample_groups": 0,
+  "exclude_first_groups": 0,
+  "translation_groups": 100,
+  "control_groups": 0,
+  "bootstrap": 5000,
+  "max_input_tokens": 4096,
+  "max_new_tokens": 8,
+  "hourly_rate": 0.0,
+  "instruction_languages": ["en"],
+  "languages": {
+    "bn": {"name": "Bengali", "belebele": "ben_Beng", "xnli": null, "nllb": "ben_Beng"}
+  },
+  "datasets": {
+    "belebele": {
+      "id": "facebook/belebele",
+      "revision": "7899cdfa4e1e0d733fd77c848e2c273cb1d32be2",
+      "split": "test",
+      "english": "eng_Latn",
+      "license": "CC-BY-SA-4.0",
+      "provenance": "English-authored questions and options; FLORES passages have separate source provenance"
+    }
+  },
+  "models": {
+    "qwen": {"id": "Qwen/Qwen3-4B-Instruct-2507", "revision": "cdbee75f17c01a7cc42f958dc650907174af0554", "dtype": "float16", "loader": "causal", "chat_kwargs": {}, "license": "apache-2.0"},
+    "gemma": {"id": "google/gemma-3-4b-it", "revision": "093f9f388b31de276ce2de164bdc2081324b9767", "dtype": "float32", "loader": "gemma3", "chat_kwargs": {}, "license": "gemma"}
+  },
+  "translators": {
+    "m2m": {"id": "facebook/m2m100_418M", "revision": "55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636", "kind": "m2m", "max_input_tokens": 1024, "max_new_tokens": 1024, "languages": ["bn"]}
+  }
+}

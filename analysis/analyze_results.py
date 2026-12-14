@@ -84,6 +84,28 @@ def add_m2m_baselines(frame):
     return pd.concat([frame, *additions], ignore_index=True) if additions else frame
 
 
+def translation_system_comparison(frame, repeats, seed):
+    main = frame[(frame.control == "main") & (frame.instruction == "en") & (frame["shift"] == 0)]
+    output = []
+    for model in sorted(main[main.track == "mt_m2m"].model.unique()):
+        m2m = main[(main.model == model) & (main.track == "mt_m2m")]
+        examples = set(m2m.example)
+        nllb = main[(main.model == model) & (main.track == "mt_nllb") & main.example.isin(examples)]
+        for condition in ("EL", "LE", "EE"):
+            first = m2m[m2m.condition == condition]
+            second = nllb[nllb.condition == condition]
+            joined = first.merge(second, on=["dataset", "language", "example"],
+                                 suffixes=("_m2m", "_nllb"), validate="one_to_one")
+            if len(joined) != len(examples):
+                raise ValueError(f"Unmatched M2M100/NLLB comparison for {model}/{condition}")
+            values = joined.correct_m2m.to_numpy() - joined.correct_nllb.to_numpy()
+            low, high = cluster_interval(values, joined.group_m2m.to_numpy(), repeats, seed)
+            output.append({"model": model, "dataset": "belebele", "language": "bn",
+                           "condition": condition, "difference": values.mean(), "low": low,
+                           "high": high, "n": len(values), "clusters": joined.group_m2m.nunique()})
+    return pd.DataFrame(output)
+
+
 def cluster_interval(values, groups, repeats, seed):
     values = np.asarray(values, dtype=float)
     groups = np.asarray(groups)
@@ -224,7 +246,14 @@ def diagnostic_tables(frame):
         nli.append({**dict(zip(["model", "language", "track", "condition", "label"], names)),
                     "accuracy": part.correct.mean(), "invalid_rate": part.invalid.mean(), "n": len(part)})
     binned = main.copy()
-    binned["length_bin"] = pd.qcut(binned.input_tokens, 4, labels=("Q1 shortest", "Q2", "Q3", "Q4 longest"), duplicates="drop")
+    keys = ["model", "dataset", "track", "condition"]
+
+    def assign_bins(values):
+        ranks = values.rank(method="average", pct=True)
+        codes = np.minimum(np.ceil(ranks * 4).astype(int), 4)
+        return codes.map({1: "Q1 shortest", 2: "Q2", 3: "Q3", 4: "Q4 longest"})
+
+    binned["length_bin"] = binned.groupby(keys).input_tokens.transform(assign_bins)
     lengths = binned.groupby(["model", "dataset", "track", "condition", "length_bin"], observed=True).agg(
         accuracy=("correct", "mean"), mean_input_tokens=("input_tokens", "mean"), n=("correct", "size")).reset_index()
     overlap = []
@@ -296,13 +325,15 @@ def main():
     frame = add_m2m_baselines(frame)
     args.output.mkdir(parents=True, exist_ok=True)
     agreement, nli, lengths, overlap = diagnostic_tables(frame)
+    translation_comparison = translation_system_comparison(frame, args.bootstrap_repeats, args.seed)
     tables = {"condition_scores.csv": condition_scores(frame, args.bootstrap_repeats, args.seed),
               "effects.csv": effect_table(frame, args.bootstrap_repeats, args.seed),
               "transitions.csv": transition_table(frame),
               "model_comparisons.csv": model_comparisons(frame, args.bootstrap_repeats, args.seed),
               "control_comparisons.csv": control_comparisons(frame, args.bootstrap_repeats, args.seed),
               "condition_agreement.csv": agreement, "nli_label_accuracy.csv": nli,
-              "length_bins.csv": lengths, "error_overlap.csv": overlap, "compute.csv": compute_table(runs)}
+              "length_bins.csv": lengths, "error_overlap.csv": overlap, "compute.csv": compute_table(runs),
+              "translation_system_comparison.csv": translation_comparison}
     for name, table in tables.items():
         table.to_csv(args.output / name, index=False)
     frame.to_csv(args.output / "predictions.csv", index=False)
