@@ -2,7 +2,7 @@
 
 # 🌐 When Translation Changes What We Measure
 
-### Component-Level Diagnostics for Bangla–English LLMs
+### Component-Level Diagnostics for Bangla–English LLM Evaluation
 
 **A reproducible evaluation separating released English counterparts from actual translate-test interventions.**
 
@@ -32,7 +32,7 @@ Released aligned English and Bangla-to-English NLLB translations are evaluated a
 | IndicXNLI | Gemma 3 4B | 66.7 | **76.5** | 67.4 |
 | IndicXNLI | Llama 3.1 8B | 41.4 | **52.9** | 49.0 |
 
-Released English EE exceeds NLLB EE by 30.2–32.0 points on Belebele and 3.9–9.7 points on IndicXNLI. NLI component effects are asymmetric and jointly non-additive. A 57-example audit finds the benchmark answer preserved in 70.2% of released English versions, 61.4% of NLLB translations, and 57.9% of M2M100 translations.
+Released English EE exceeds NLLB EE by 30.2–32.0 points on Belebele and 3.9–9.7 points on IndicXNLI. NLI component effects are asymmetric and jointly non-additive. Across 57 audited questions, the reviewer identified the same answer as in Bangla for 48 released English versions (84.2%), 32 NLLB translations (56.1%) and 28 M2M100 translations (49.1%). The reviewer identified an answer in 48 Bangla versions.
 
 ## Experimental design
 
@@ -41,7 +41,7 @@ Released English EE exceeds NLLB EE by 30.2–32.0 points on Belebele and 3.9–
 | Belebele | Four-choice reading comprehension | 900 | 488 passages |
 | Bengali IndicXNLI | Natural language inference | 2,490 | 830 premises |
 
-The main protocol uses deterministic generation, fixed English instructions, an eight-token output limit, strict answer parsing, a 4,096-token input limit, seed 42, and no silent truncation. Qwen and Llama use float16; Gemma uses float32. All model, dataset, and translation revisions are immutable.
+The main protocol uses deterministic generation, fixed English instructions, an eight-token output limit, strict answer parsing, a 4,096-token context limit including generation, seed 42, and no silent truncation. Qwen and Llama use float16; Gemma uses float32. All model, dataset, and translation revisions are immutable.
 
 ## Reproduction
 
@@ -56,6 +56,8 @@ python -m pip install -r requirements.txt
 ```
 
 On Windows PowerShell, activate with `.\.venv\Scripts\Activate.ps1`. Gemma and Llama require accepting their Hugging Face terms and providing an authorized `HF_TOKEN`.
+
+If you have the five original result ZIPs, go directly to step 6 for CPU analysis. Steps 2–5 regenerate predictions and require model access.
 
 ### 2. Prepare the main data
 
@@ -74,7 +76,11 @@ python run.py evaluate --config configs/main_bn.lock.json --model qwen --dataset
 
 ### 4. Run the main matrix
 
-For each model in `qwen`, `gemma`, and `llama`, run `tokens` and `evaluate` for both datasets (`belebele`, `xnli`) and both tracks (`aligned`, `mt_nllb`). Omit `--smoke` for complete runs. Checkpoints are atomic and resumable.
+For each model in `qwen`, `gemma`, and `llama`, run `tokens` and `evaluate` for both datasets (`belebele`, `xnli`) and both tracks (`aligned`, `mt_nllb`). Omit `--smoke` for complete runs. Checkpoints are atomic and resumable. Each model should produce 3,980 Belebele and 10,200 IndicXNLI rows per track. For example:
+
+```bash
+python run.py evaluate --config configs/main_bn.lock.json --model qwen --dataset belebele --language bn --track aligned
+```
 
 ### 5. Run the M2M100 replication
 
@@ -85,18 +91,23 @@ python run.py build --config configs/m2m_belebele.lock.json --systems m2m
 python prepare_m2m_subset.py --config configs/m2m_belebele.lock.json
 ```
 
-Run `tokens` and `evaluate` with track `mt_m2m` for Qwen and Gemma.
+Repeat both commands for Gemma by replacing `qwen` with `gemma`. Expect 564 new responses per model.
+
+```bash
+python run.py tokens --config configs/m2m_belebele.lock.json --model qwen --dataset belebele --language bn --track mt_m2m
+python run.py evaluate --config configs/m2m_belebele.lock.json --model qwen --dataset belebele --language bn --track mt_m2m
+```
 
 ### 6. Reproduce tables and figures
 
-Place complete checkpoint directories or result archives under `results/`. Dataset preparation and audit inputs are documented in [`data/README.md`](data/README.md).
+Place either the five original ZIPs or the full checkpoint directories under `results/`. Keep pilot and unrelated archives elsewhere. See [data preparation and inputs](data/README.md).
 
 ```bash
-python analysis/analyze_results.py --results results --audit data/audit/translation_validity_audit.csv
+python analysis/analyze_results.py --results results
 python analysis/make_figures.py
 ```
 
-The analysis writes validated CSV tables and PDF/PNG figures to `results/paper_analysis/`. Figure generation requires Times New Roman; pass `--font-dir` when the font is not installed system-wide.
+Analysis checks 14 complete runs, 86,208 generations and 376 reused LL predictions. It writes tables and figures under `results/paper_analysis/`. The default plots cover Figures 3–10, including the three separate Figure 9 panels. Figures 1 and 2 are conceptual illustrations. Use `--font-dir` for local Times New Roman files. The fallback is Liberation Serif. Use `--all` for additional exploratory plots.
 
 ## Repository structure
 

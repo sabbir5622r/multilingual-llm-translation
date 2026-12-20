@@ -1,8 +1,7 @@
 import argparse
+import hashlib
 import json
 from pathlib import Path
-import re
-import unicodedata
 from zipfile import ZipFile
 
 import numpy as np
@@ -21,9 +20,7 @@ def parse_arguments():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", type=Path, default=ROOT / "results")
     parser.add_argument("--output", type=Path, default=DEFAULT_TABLES)
-    parser.add_argument("--audit", type=Path)
-    parser.add_argument("--scoring-scores", type=Path)
-    parser.add_argument("--scoring-predictions", type=Path)
+    parser.add_argument("--audit", type=Path, default=ROOT / "data/audit/translation_validity_audit.csv")
     parser.add_argument("--bootstrap-repeats", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
@@ -31,6 +28,8 @@ def parse_arguments():
 
 def checkpoint_members(results):
     for path in sorted(results.rglob("checkpoint.json")):
+        if any(part.startswith("smoke_") for part in path.parts):
+            continue
         yield path.as_posix(), json.loads(path.read_text(encoding="utf-8"))
     for archive_path in sorted(results.rglob("*.zip")):
         with ZipFile(archive_path) as archive:
@@ -109,21 +108,23 @@ def translation_system_comparison(frame, repeats, seed):
 def cluster_interval(values, groups, repeats, seed):
     values = np.asarray(values, dtype=float)
     groups = np.asarray(groups)
-    pieces = [values[groups == group] for group in np.unique(groups)]
-    sums = np.asarray([piece.sum(axis=0) for piece in pieces])
-    sizes = np.asarray([len(piece) for piece in pieces])
+    _, index, sizes = np.unique(groups, return_inverse=True, return_counts=True)
+    sums = np.bincount(index, weights=values)
     rng = np.random.default_rng(seed)
-    draws = []
-    for _ in range(repeats):
-        sample = rng.integers(0, len(pieces), len(pieces))
-        draws.append(sums[sample].sum(axis=0) / sizes[sample].sum())
-    return np.quantile(np.asarray(draws), (0.025, 0.975), axis=0)
+    draws = np.empty(repeats)
+    for start in range(0, repeats, 256):
+        stop = min(start + 256, repeats)
+        sample = rng.integers(0, len(sizes), (stop - start, len(sizes)))
+        draws[start:stop] = sums[sample].sum(axis=1) / sizes[sample].sum(axis=1)
+    return np.quantile(draws, (0.025, 0.975))
 
 
 def paired(frame):
     keys = ["model", "dataset", "language", "track", "control", "instruction", "shift", "example", "group"]
     table = frame.pivot(index=keys, columns="condition", values=["correct", "prediction"])
-    return table.dropna(subset=[("correct", condition) for condition in CONDITIONS])
+    if table["correct"][list(CONDITIONS)].isna().any().any():
+        raise ValueError("Incomplete four-condition comparison")
+    return table
 
 
 def effect_arrays(correct, predictions):
@@ -283,36 +284,111 @@ def compute_table(runs):
     return pd.DataFrame(output)
 
 
-def normalize_text(value):
-    value = unicodedata.normalize("NFKC", str(value)).replace("\u00a0", " ")
-    return re.sub(r"\s+", " ", value).strip().strip('"')
+def validate_runs(frame, runs):
+    sizes = {"belebele": (3980, 900, 488), "xnli": (10200, 2490, 830)}
+    expected = {(model, task, "bn", track) for model in MODELS for task in DATASETS for track in TRACKS[:2]}
+    expected.update((model, "belebele", "bn", "mt_m2m") for model in ("qwen", "gemma"))
+    if set(runs) != expected or len(frame) != 86208:
+        raise ValueError(f"Expected 14 full runs and 86,208 outputs. Check {set(runs) ^ expected}")
+    sample = json.loads((ROOT / "configs/m2m_sample.json").read_text(encoding="utf-8"))
+    models = json.loads((ROOT / "configs/main_bn.lock.json").read_text(encoding="utf-8"))["models"]
+    for (model, task, track), rows in frame.groupby(["model", "dataset", "track"]):
+        if set(rows.model_id) != {models[model]["id"]} or set(rows.revision) != {models[model]["revision"]}:
+            raise ValueError(f"Unexpected model revision for {model}")
+        total, count, groups = sizes[task]
+        conditions = set(CONDITIONS)
+        if track == "mt_m2m":
+            total, count, groups = 564, 188, 100
+            conditions.remove("LL")
+            if set(rows.example) != set(sample["examples"]) or set(rows.group) != set(sample["groups"]):
+                raise ValueError("M2M100 IDs differ from the frozen sample")
+        else:
+            controls = rows[rows.control != "main"]
+            expected_controls = {("removed", "en", 0), ("instruction", "bn", 0)}
+            if task == "belebele":
+                expected_controls.update(("order", "en", i) for i in (1, 2, 3))
+            observed = set(zip(controls.control, controls.instruction, controls["shift"]))
+            if (observed != expected_controls or controls.group.nunique() != 10
+                    or controls.example.nunique() != (19 if task == "belebele" else 30)
+                    or controls.duplicated(["example", "condition", "control", "shift"]).any()):
+                raise ValueError(f"Unexpected control coverage for {model}/{task}/{track}")
+        main = rows[rows.control == "main"]
+        if (len(rows) != total or main.group.nunique() != groups or main.example.nunique() != count
+                or set(main.condition) != conditions or len(main) != count * len(conditions)
+                or main.duplicated(["example", "condition"]).any()):
+            raise ValueError(f"Invalid coverage for {model}/{task}/{track}")
+    if frame.groupby(["dataset", "example"])[["gold", "group"]].nunique().ne(1).any().any():
+        raise ValueError("Gold labels or groups disagree")
+    ll = frame[(frame.control == "main") & (frame.condition == "LL")]
+    if ll.groupby(["dataset", "model", "example"]).prediction.nunique().gt(1).any():
+        raise ValueError("LL predictions disagree across tracks")
+
+
+def source_gaps(frame, repeats, seed):
+    ee = frame[(frame.control == "main") & (frame.condition == "EE") & frame.track.isin(TRACKS[:2])]
+    output = []
+    for (task, model), part in ee.groupby(["dataset", "model"]):
+        pairs = part.pivot(index=["example", "group"], columns="track", values="correct")
+        if pairs.isna().any().any():
+            raise ValueError("Unpaired EE observations")
+        delta = (pairs.aligned - pairs.mt_nllb).to_numpy()
+        groups = pairs.index.get_level_values("group")
+        low, high = cluster_interval(delta, groups, repeats, seed)
+        output.append(dict(dataset=task, model=model, n=len(delta), clusters=groups.nunique(),
+                           difference=delta.mean(), low=low, high=high))
+    return pd.DataFrame(output)
+
+
+def scoring_sensitivity(frame):
+    rows = frame[(frame.dataset == "belebele") & (frame.control == "main") & frame.track.isin(TRACKS[:2])]
+    labels = rows.raw.str.extract(r"^\s*([A-D])\s*(?::|\n)", expand=False).map(dict(zip("ABCD", range(4))))
+    diagnostic = rows.prediction.where(rows.prediction >= 0, labels.fillna(-1))
+    keys = ["model", "dataset", "track", "condition"]
+    outputs = []
+    for scorer, prediction in [("strict", rows.prediction), ("diagnostic", diagnostic)]:
+        outputs.append(rows[keys + ["example", "group"]].assign(
+            scorer=scorer, correct=prediction.eq(rows.gold), invalid=prediction.lt(0)))
+    results = pd.concat(outputs, ignore_index=True)
+    scores = results.groupby(keys + ["scorer"]).agg(
+        n=("example", "size"), accuracy_pct=("correct", "mean"), invalid_pct=("invalid", "mean")).reset_index()
+    scores[["accuracy_pct", "invalid_pct"]] *= 100
+    return results, scores
 
 
 def audit_tables(path, frame):
-    audit = pd.read_csv(path, dtype=str).fillna("")
-    baseline = frame[(frame.dataset == "belebele") & (frame.track == "aligned") & (frame.condition == "LL")
-                     & (frame.control == "main") & (frame.instruction == "en") & (frame["shift"] == 0)]
-    baseline = baseline.sort_values("model").drop_duplicates("example")
-    lookup = {(normalize_text(row.a), normalize_text(row.b)): row.example for row in baseline.itertuples()}
-    identifiers = {}
-    for row in audit[audit.version == "BN"].itertuples():
-        key = normalize_text(row.passage), normalize_text(row.question)
-        if key not in lookup:
-            raise ValueError(f"Could not match audited item {row.audit_id}")
-        identifiers[str(row.audit_id)] = lookup[key]
-    audit["example"] = audit.audit_id.astype(str).map(identifiers)
-    answers = audit[audit.version == "BN"].set_index("audit_id").supported_answer
+    audit = pd.read_csv(path, dtype=str, keep_default_na=False)
+    sources = {"bn": "Bangla", "aligned": "Released English", "mt_nllb": "NLLB", "mt_m2m": "M2M100"}
+    if not audit.supported_answer.isin(["A", "B", "C", "D", "unsure"]).all():
+        raise ValueError("Invalid audit answer")
+    if (len(audit) != 228 or audit.audit_id.nunique() != 57 or audit.example.nunique() != 57
+            or audit.passage_group_number.nunique() != 30
+            or not audit.groupby("audit_id").source.apply(set).eq(set(sources)).all()
+            or audit.groupby("audit_id").example.nunique().ne(1).any()
+            or audit.duplicated(["audit_id", "version"]).any()
+            or audit.groupby(["passage_group_number", "version"]).source.nunique().ne(1).any()):
+        raise ValueError("Invalid audit coverage or source key")
+    inputs = frame[(frame.dataset == "belebele") & (frame.control == "main") & frame.example.isin(audit.example)]
+    inputs = inputs[(inputs.condition == "EE") | ((inputs.condition == "LL") & (inputs.track == "aligned"))].copy()
+    inputs["source"] = inputs.track.where(inputs.condition == "EE", "bn")
+    inputs[["A", "B", "C", "D"]] = inputs.options.tolist()
+    fields = ["example", "source", "group", "a", "b", "A", "B", "C", "D"]
+    audit = audit.merge(inputs[fields].drop_duplicates(), on=["example", "source"], validate="one_to_one")
+    if len(audit) != 228 or audit.group.nunique() != 30:
+        raise ValueError("Unmatched audit sources")
+    audit = audit.rename(columns={"a": "passage", "b": "question"})
+    fields = ["passage", "question", "A", "B", "C", "D"]
+    fingerprints = [hashlib.sha256(json.dumps(row, ensure_ascii=False).encode()).hexdigest()
+                    for row in audit[fields].values.tolist()]
+    if fingerprints != audit.input_sha256.tolist():
+        raise ValueError("Audit inputs differ from the reviewed texts. Check the translations and source key.")
+    answers = audit[audit.source == "bn"].set_index("audit_id").supported_answer
     audit["baseline_answer"] = audit.audit_id.map(answers)
     audit["answer_present"] = audit.supported_answer.str.fullmatch("[ABCD]")
-    audit["answer_preserved"] = audit.answer_present & (audit.supported_answer == audit.baseline_answer)
-    summary = audit.groupby("version").agg(reviewed=("audit_id", "size"), answer_present=("answer_present", "mean"),
-                                            answer_preserved=("answer_preserved", "mean")).reset_index()
-    summary["version_name"] = summary.version.map({"BN": "Bangla", "Z": "Released English", "Y": "NLLB", "X": "M2M100"})
-    mapping = {"aligned": "Z", "mt_nllb": "Y", "mt_m2m": "X"}
-    valid_by_track = {}
-    for track, version in mapping.items():
-        groups = audit[audit.version.isin(["BN", version])].groupby("audit_id").answer_preserved.all()
-        valid_by_track[track] = set(audit[audit.audit_id.isin(groups[groups].index)].example)
+    audit["answer_preserved"] = audit.answer_present & audit.supported_answer.eq(audit.baseline_answer)
+    summary = audit.groupby("source").agg(reviewed=("audit_id", "size"), answer_present=("answer_present", "mean"),
+                                           answer_preserved=("answer_preserved", "mean")).reset_index()
+    summary["version_name"] = summary.source.map(sources)
+    valid_by_track = {t: set(audit.loc[(audit.source == t) & audit.answer_preserved, "example"]) for t in TRACKS}
     selected = [frame[(frame.track == track) & frame.example.isin(examples)] for track, examples in valid_by_track.items()]
     coverage = pd.DataFrame([{"track": track, "reviewed_examples": audit.audit_id.nunique(), "valid_examples": len(examples)}
                              for track, examples in valid_by_track.items()])
@@ -322,8 +398,13 @@ def audit_tables(path, frame):
 def main():
     args = parse_arguments()
     frame, runs = read_predictions(args.results)
+    validate_runs(frame, runs)
+    generated = len(frame)
     frame = add_m2m_baselines(frame)
+    if len(frame) != 86584:
+        raise ValueError("Missing shared LL predictions")
     args.output.mkdir(parents=True, exist_ok=True)
+    audit, summary, coverage, audited = audit_tables(args.audit, frame)
     agreement, nli, lengths, overlap = diagnostic_tables(frame)
     translation_comparison = translation_system_comparison(frame, args.bootstrap_repeats, args.seed)
     tables = {"condition_scores.csv": condition_scores(frame, args.bootstrap_repeats, args.seed),
@@ -337,18 +418,18 @@ def main():
     for name, table in tables.items():
         table.to_csv(args.output / name, index=False)
     frame.to_csv(args.output / "predictions.csv", index=False)
-    if args.audit:
-        audit, summary, coverage, audited = audit_tables(args.audit, frame)
-        audit.to_csv(args.output / "audit_annotations.csv", index=False)
-        summary.to_csv(args.output / "audit_summary.csv", index=False)
-        coverage.to_csv(args.output / "audit_coverage.csv", index=False)
-        condition_scores(audited, args.bootstrap_repeats, args.seed).to_csv(args.output / "audited_condition_scores.csv", index=False)
-        effect_table(audited, args.bootstrap_repeats, args.seed).to_csv(args.output / "audited_effects.csv", index=False)
-    if args.scoring_scores:
-        pd.read_csv(args.scoring_scores).to_csv(args.output / "scoring_sensitivity_scores.csv", index=False)
-    if args.scoring_predictions:
-        pd.read_csv(args.scoring_predictions, low_memory=False).to_csv(args.output / "scoring_sensitivity_predictions.csv", index=False)
-    manifest = {"seed": args.seed, "bootstrap_repeats": args.bootstrap_repeats, "confidence_level": 0.95,
+    audit.to_csv(args.output / "audit_annotations.csv", index=False)
+    audit[audit.audit_id == "2"].to_csv(args.output / "table_5_audit_example.csv", index=False)
+    summary.to_csv(args.output / "audit_summary.csv", index=False)
+    coverage.to_csv(args.output / "audit_coverage.csv", index=False)
+    condition_scores(audited, args.bootstrap_repeats, args.seed).to_csv(args.output / "audited_condition_scores.csv", index=False)
+    effect_table(audited, args.bootstrap_repeats, args.seed).to_csv(args.output / "audited_effects.csv", index=False)
+    predictions, scores = scoring_sensitivity(frame)
+    predictions.to_csv(args.output / "scoring_sensitivity_predictions.csv", index=False)
+    scores.to_csv(args.output / "scoring_sensitivity_scores.csv", index=False)
+    source_gaps(frame, args.bootstrap_repeats, args.seed).to_csv(args.output / "released_minus_nllb_ee.csv", index=False)
+    manifest = {"generated": generated, "analysis_rows": len(frame), "shared_ll": len(frame) - generated,
+                "seed": args.seed, "bootstrap_repeats": args.bootstrap_repeats, "confidence_level": 0.95,
                 "resampling_unit": "passage for Belebele and aligned example group for NLI",
                 "runs": [{"model": key[0], "dataset": key[1], "language": key[2], "track": key[3],
                           "source": value["source"], "expected": value["state"].get("expected")}

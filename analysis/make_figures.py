@@ -28,6 +28,7 @@ def parse_arguments():
     parser.add_argument("--tables", type=Path, default=DEFAULT_TABLES)
     parser.add_argument("--output", type=Path, default=DEFAULT_FIGURES)
     parser.add_argument("--font-dir", type=Path)
+    parser.add_argument("--all", action="store_true")
     return parser.parse_args()
 
 
@@ -39,8 +40,9 @@ def set_style(font_directory):
                 font_manager.fontManager.addfont(str(path))
     try:
         font_manager.findfont(font_manager.FontProperties(family=font_name), fallback_to_default=False)
-    except ValueError as error:
-        raise RuntimeError("Install Times New Roman or pass --font-dir with its font files.") from error
+    except ValueError:
+        font_name = "Liberation Serif"
+        print("Times New Roman unavailable. Using Liberation Serif.")
     plt.rcParams.update({"font.family": font_name, "font.size": 18, "axes.labelsize": 20,
                          "xtick.labelsize": 18, "ytick.labelsize": 18, "legend.fontsize": 18,
                          "figure.dpi": 120, "axes.spines.top": False, "axes.spines.right": False,
@@ -218,8 +220,7 @@ def plot_track_gap(scores, directory):
         axis.set_xlabel(f"{DATASET_NAMES[dataset]}\nNLLB minus released English (pp)")
         axis.grid(axis="x", color="0.9")
     axes[0].invert_yaxis()
-    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=4, frameon=False,
-                  bbox_to_anchor=(0.5, -0.03))
+    figure.legend(*axes[-1].get_legend_handles_labels(), loc="outside upper center", ncol=4, frameon=False)
     save_figure(figure, directory, "08_released_vs_nllb")
 
 
@@ -278,8 +279,7 @@ def plot_invalid(scores, directory):
         axis.set_xticks(positions, [MODEL_NAMES[m] for m in MODELS], rotation=18)
         axis.set_xlabel(DATASET_NAMES[dataset])
         axis.set_ylabel("Invalid outputs (%)")
-    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=4, frameon=False,
-                  bbox_to_anchor=(0.5, -0.03))
+    figure.legend(*axes[-1].get_legend_handles_labels(), loc="outside upper center", ncol=4, frameon=False)
     save_figure(figure, directory, "11_invalid_outputs")
 
 
@@ -299,8 +299,7 @@ def plot_controls(controls, directory, control_name, filename, label):
         axis.set_xlabel(f"{DATASET_NAMES[dataset]}\n{label} (pp)")
         axis.grid(axis="x", color="0.9")
     axes[0].invert_yaxis()
-    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=4, frameon=False,
-                  bbox_to_anchor=(0.5, -0.03))
+    figure.legend(*axes[-1].get_legend_handles_labels(), loc="outside upper center", ncol=4, frameon=False)
     save_figure(figure, directory, filename)
 
 
@@ -318,7 +317,7 @@ def plot_option_order(controls, directory):
     axis.set_xlabel("Cyclic option-order shift")
     axis.grid(axis="y", color="0.9")
     axis.legend(frameon=False, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.19))
-    save_figure(figure, directory, "14_option_order_sensitivity")
+    save_figure(figure, directory, "08_option_order_sensitivity")
 
 
 def plot_scoring_sensitivity(scoring, directory):
@@ -330,6 +329,8 @@ def plot_scoring_sensitivity(scoring, directory):
         return
     pivot["gain"] = pivot.diagnostic - pivot.strict
     selected = pivot[pivot.dataset == "belebele"]
+    if len(selected) != 24 or selected.loc[selected.model == "gemma", "gain"].ne(0).any():
+        raise ValueError("Check Gemma scores before omitting its panel")
     figure, axes = plt.subplots(1, 2, figsize=(11.5, 4.7), sharey=True, layout="constrained")
     for axis, model in zip(axes, ("qwen", "llama"), strict=True):
         part = selected[selected.model == model]
@@ -341,9 +342,8 @@ def plot_scoring_sensitivity(scoring, directory):
         axis.set_xlabel(MODEL_NAMES[model])
         axis.grid(axis="y", color="0.9")
     axes[0].set_ylabel("Diagnostic minus strict accuracy (points)")
-    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=2, frameon=False,
-                  bbox_to_anchor=(0.5, -0.03))
-    save_figure(figure, directory, "15_scoring_sensitivity")
+    figure.legend(*axes[-1].get_legend_handles_labels(), loc="outside upper center", ncol=2, frameon=False)
+    save_figure(figure, directory, "07_scoring_sensitivity")
 
 
 def plot_audit(summary, directory):
@@ -418,7 +418,7 @@ def plot_agreement(agreement, directory):
         rendered = heatmap(axis, 100 * part.values, CONDITIONS, CONDITIONS, Normalize(0, 100), cmap="Purples")
         axis.set_xlabel(MODEL_NAMES[model])
     figure.colorbar(rendered, ax=axes, label="Prediction agreement (%)", shrink=0.86)
-    save_figure(figure, directory, "20_condition_prediction_agreement")
+    save_figure(figure, directory, "12_condition_prediction_agreement")
 
 
 def plot_length(lengths, directory):
@@ -453,8 +453,7 @@ def plot_tokens_latency(predictions, directory):
         axis.set_xlabel(label)
         axis.grid(axis="x", color="0.9")
     axes[0].invert_yaxis()
-    figure.legend(*axes[-1].get_legend_handles_labels(), loc="lower center", ncol=2, frameon=False,
-                  bbox_to_anchor=(0.5, -0.03))
+    figure.legend(*axes[-1].get_legend_handles_labels(), loc="outside upper center", ncol=2, frameon=False)
     save_figure(figure, directory, "22_tokens_and_latency")
 
 
@@ -500,6 +499,21 @@ def main():
     args = parse_arguments()
     set_style(args.font_dir)
     args.output.mkdir(parents=True, exist_ok=True)
+    import paper_plots
+
+    with plt.rc_context():
+        paper_plots.render(args.tables, args.output, args.font_dir)
+    controls = read_table(args.tables, "control_comparisons.csv")
+    plot_controls(controls, args.output, "removed", "09_removed_component_control", "Removed minus main")
+    plot_controls(controls, args.output, "instruction", "10_instruction_language_control", "Bangla instruction minus English")
+    plot_option_order(controls, args.output)
+    plot_scoring_sensitivity(read_table(args.tables, "scoring_sensitivity_scores.csv"), args.output)
+    plot_agreement(read_table(args.tables, "condition_agreement.csv"), args.output)
+    write_figure_manifest(args.output)
+    if not args.all:
+        return
+    args.output = args.output / "supplementary"
+    args.output.mkdir(exist_ok=True)
     tables = {name: read_table(args.tables, f"{name}.csv") for name in (
         "condition_scores", "effects", "transitions", "model_comparisons", "control_comparisons",
         "condition_agreement", "nli_label_accuracy", "length_bins", "error_overlap", "compute", "predictions",

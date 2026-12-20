@@ -1,5 +1,4 @@
 import argparse
-import json
 
 from src.common import atomic_json, digest, paths, read_json, read_rows, write_rows
 
@@ -8,26 +7,25 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/m2m_belebele.lock.json")
     args = parser.parse_args()
-    config = json.loads(open(args.config, encoding="utf-8").read())
+    config = read_json(args.config)
     base, _ = paths(config)
     path = base / "conditions.jsonl"
     rows = read_rows(path)
-    filtered = [
-        row
-        for row in rows
-        if not (row["track"] == "mt_m2m" and row["condition"] == "LL")
-    ]
-    translated = [row for row in filtered if row["track"] == "mt_m2m"]
-    examples = {row["example"] for row in translated}
-    groups = {row["group"] for row in translated}
-    if len(examples) != 188 or len(groups) != 100:
-        raise ValueError(
-            f"Unexpected M2M100 subset: {len(examples)} examples, {len(groups)} groups"
-        )
-    if {row["condition"] for row in translated} != {"EL", "LE", "EE"}:
-        raise ValueError("M2M100 replication must contain EL, LE, and EE only")
-    write_rows(path, filtered)
+    sample = read_json(config["sample_file"])
+    filtered = [r for r in rows if r["track"] == "mt_m2m" and r["condition"] != "LL"]
+    examples = {r["example"] for r in filtered}
+    groups = {r["group"] for r in filtered}
+    if examples != set(sample["examples"]) or groups != set(sample["groups"]):
+        raise ValueError("Replication IDs differ from the frozen sample")
+    if len(examples) != 188 or len(groups) != 100 or len(filtered) != 564:
+        raise ValueError("Expected 564 rows from 188 examples and 100 groups")
+    expected = {(key, condition, "main", "en", 0) for key in examples for condition in ("EL", "LE", "EE")}
+    if {(r["example"], r["condition"], r["control"], r["instruction"], r["shift"]) for r in filtered} != expected:
+        raise ValueError("Invalid M2M100 conditions")
     manifest = read_json(base / "conditions.manifest.json")
+    if manifest["hash"] != digest(rows) or manifest["config_hash"] != digest(config):
+        raise ValueError("Invalid condition manifest")
+    write_rows(path, filtered)
     manifest.update(
         {
             "hash": digest(filtered),
@@ -38,7 +36,7 @@ def main():
         }
     )
     atomic_json(base / "conditions.manifest.json", manifest)
-    print({"m2m_rows": len(translated), "examples": len(examples), "groups": len(groups)})
+    print({"m2m_rows": len(filtered), "examples": len(examples), "groups": len(groups)})
 
 
 if __name__ == "__main__":

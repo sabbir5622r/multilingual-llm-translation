@@ -49,7 +49,12 @@ def prepare(config):
         excluded = {r["group"] for r in choose_groups(english, config.get("exclude_first_groups", 0), config["seed"])} if config.get("exclude_first_groups", 0) else set()
         eligible = [r for r in english if r["group"] not in excluded]
         selected = choose_groups(eligible, config["sample_groups"], config["seed"])
-        selected_ids = {r["id"] for r in selected}
+        if config.get("sample_file"):
+            sample = read_json(config["sample_file"])
+            selected = [english_map[key] for key in sample["examples"]]
+            if (len(selected) != len(set(sample["examples"])) or sample["seed"] != config["seed"]
+                    or {r["group"] for r in selected} != set(sample["groups"])):
+                raise ValueError("Frozen sample mismatch")
         write_rows(base / name / "en.jsonl", selected)
         report = {"revision": spec["revision"], "split": spec["split"], "license": spec["license"], "provenance": spec["provenance"], "languages": {}}
         for language, language_spec in config["languages"].items():
@@ -100,7 +105,7 @@ def build(config, systems):
                 continue
             targets = read_rows(path)
             translated_ids = {r["id"] for r in choose_groups(targets, config["translation_groups"], config["seed"] + 1)}
-            control_ids = {r["id"] for r in choose_groups(targets, config["control_groups"], config["seed"] + 2)}
+            control_ids = {r["id"] for r in choose_groups(targets, config["control_groups"], config["seed"] + 2)} if config["control_groups"] else set()
             for target in targets:
                 tracks = [("aligned", english[target["id"]])]
                 if target["id"] in translated_ids:
@@ -111,6 +116,8 @@ def build(config, systems):
                             item = cache[key]
                             if item["status"] != "ok":
                                 raise ValueError(f"Failed translation {key}")
+                            if config.get("translation_protocol") and item.get("protocol") != config["translation_protocol"]:
+                                raise ValueError(f"Translation protocol mismatch: {key}")
                             return item["translation"]
                         tracks.append((f"mt_{system}", {"a": fetch(target["a"]), "b": fetch(target["b"]), "options": [fetch(x) for x in target["options"]]}))
                 for track, replacement in tracks:
