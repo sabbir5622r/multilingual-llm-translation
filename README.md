@@ -15,13 +15,30 @@
 
 </div>
 
+<p align="center">
+  <img src="assets/intro.webp" alt="Bangla and English components in the four evaluation conditions" width="95%">
+</p>
+
 ## Overview
 
 This project diagnoses how English-source interventions change Bangla–English LLM evaluation. It independently varies the passage and question–option component in reading comprehension, and the premise and hypothesis in natural language inference, producing LL, EL, LE, and EE conditions.
 
 Released aligned English and Bangla-to-English NLLB translations are evaluated as separate interventions. M2M100 provides a matched translation-system replication on Belebele. These mixed-language conditions are controlled probes, not natural code-switching claims.
 
-## Key findings
+## Experimental design
+
+<p align="center">
+  <img src="assets/method.webp" alt="Matched English sources, model inference, paired analysis and translation checks" width="100%">
+</p>
+
+| Dataset | Task | Examples | Groups |
+|---|---|---:|---:|
+| Belebele | Four-choice reading comprehension | 900 | 488 passages |
+| Bengali IndicXNLI | Natural language inference | 2,490 | 830 premises |
+
+The main protocol uses deterministic generation, fixed English instructions, an eight-token output limit, strict answer parsing, a 4,096-token context limit including generation, seed 42, and no silent truncation. Qwen and Llama use float16; Gemma uses float32. All model, dataset, and translation revisions are immutable.
+
+## Results
 
 | Dataset | Model | Bangla LL | Released EE | NLLB EE |
 |---|---|---:|---:|---:|
@@ -32,16 +49,11 @@ Released aligned English and Bangla-to-English NLLB translations are evaluated a
 | IndicXNLI | Gemma 3 4B | 66.7 | **76.5** | 67.4 |
 | IndicXNLI | Llama 3.1 8B | 41.4 | **52.9** | 49.0 |
 
-Released English EE exceeds NLLB EE by 30.2–32.0 points on Belebele and 3.9–9.7 points on IndicXNLI. NLI component effects are asymmetric and jointly non-additive. Across 57 audited questions, the reviewer identified the same answer as in Bangla for 48 released English versions (84.2%), 32 NLLB translations (56.1%) and 28 M2M100 translations (49.1%). The reviewer identified an answer in 48 Bangla versions.
+Released English EE exceeds NLLB EE by 30.2–32.0 points on Belebele and 3.9–9.7 points on IndicXNLI. NLI component effects are asymmetric and jointly non-additive. Three reviewers assessed 57 Belebele questions (Fleiss’ κ = 0.787). The consensus answer matched an identifiable Bangla answer in 51 released English versions (89.5%), 37 NLLB translations (64.9%) and 35 M2M100 translations (61.4%).
 
-## Experimental design
-
-| Dataset | Task | Examples | Groups |
-|---|---|---:|---:|
-| Belebele | Four-choice reading comprehension | 900 | 488 passages |
-| Bengali IndicXNLI | Natural language inference | 2,490 | 830 premises |
-
-The main protocol uses deterministic generation, fixed English instructions, an eight-token output limit, strict answer parsing, a 4,096-token context limit including generation, seed 42, and no silent truncation. Qwen and Llama use float16; Gemma uses float32. All model, dataset, and translation revisions are immutable.
+<p align="center">
+  <img src="assets/01_condition_profiles.png" alt="Accuracy across LL, EL, LE and EE for Belebele and IndicXNLI" width="95%">
+</p>
 
 ## Reproduction
 
@@ -114,6 +126,7 @@ Analysis checks 14 complete runs, 86,208 generations and 376 reused LL predictio
 ```text
 multilingual-llm-translation/
 ├── analysis/                 # tables, statistics, and figures
+├── assets/                   # README figures
 ├── configs/                  # immutable main and replication protocols
 ├── data/                     # dataset and audit documentation
 ├── src/                      # preparation, translation, evaluation, and analysis
@@ -124,13 +137,13 @@ multilingual-llm-translation/
 └── LICENSE
 ```
 
-Datasets, model weights, translation caches, raw predictions, and generated outputs are excluded from Git.
+Datasets, model weights, translation caches, raw predictions, and full analysis outputs are excluded from Git.
 
 ## Citation
 
 ```bibtex
 @misc{hossen2026translation,
-  title = {When Translation Changes What We Measure: Component-Level Diagnostics for Bangla--English LLMs},
+  title = {When Translation Changes What We Measure: Component-Level Diagnostics for Bangla--English LLM Evaluation},
   author = {Hossen, Md. Sabbir and others},
   year = {2026},
   howpublished = {Research code repository},

@@ -2,12 +2,42 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pandas as pd
+
+from analysis.analyze_results import majority_vote, reviewer_agreement
 from src.common import atomic_json, digest, paths, read_rows, write_rows
 from src.data import build, normalize, translated_key
 from src.model import parse_answer
 
 
 class PipelineTests(unittest.TestCase):
+    def test_majority_vote(self):
+        self.assertEqual(majority_vote(["A", "B", "A"]), "A")
+        self.assertEqual(majority_vote(["unsure", "C", "unsure"]), "unsure")
+        self.assertEqual(majority_vote(["A", "D", "unsure"]), "unsure")
+        self.assertEqual(majority_vote(["A", "B", "C"]), "unsure")
+
+    def test_reviewer_agreement(self):
+        votes = pd.DataFrame({"R1": ["A", "B"], "R2": ["A", "B"], "R3": ["B", "A"]})
+        result = reviewer_agreement(votes)
+        self.assertAlmostEqual(result["fleiss_kappa"], -1 / 3)
+        self.assertEqual(result["pairs"]["R1-R2"]["cohen_kappa"], 1)
+        self.assertEqual(result["pairs"]["R1-R3"]["agreement"], 0)
+        votes.loc[0, "R1"] = ""
+        with self.assertRaises(ValueError):
+            reviewer_agreement(votes)
+
+    def test_audit_consensus(self):
+        folder = Path(__file__).resolve().parents[1] / "data" / "audit"
+        keys = ["audit_id", "version"]
+        votes = pd.read_csv(folder / "reviewer_judgments.csv", index_col=keys)
+        audit = pd.read_csv(folder / "translation_validity_audit.csv", index_col=keys)
+        result = reviewer_agreement(votes)
+        self.assertEqual(result["judgments"], 684)
+        self.assertEqual(result["no_majority"], 3)
+        self.assertAlmostEqual(result["fleiss_kappa"], 0.787, places=3)
+        self.assertTrue(votes.apply(majority_vote, axis=1).sort_index().equals(audit.supported_answer.sort_index()))
+
     def test_parser(self):
         self.assertEqual(parse_answer(" B. ", 4), 1)
         for text in ["Answer: B", "B because", "AB", "D"]:

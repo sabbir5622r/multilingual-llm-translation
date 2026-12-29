@@ -49,30 +49,16 @@ data/
 ├── m2m_belebele/
 │   └── ...
 └── audit/
+    ├── reviewer_judgments.csv
     └── translation_validity_audit.csv
 ```
 
 ## Audit and results
 
-The included `audit/translation_validity_audit.csv` contains 228 reviewer decisions on 57 questions from 30 passages. It retains the blind version, verified source, example ID and judgment. X/Y/Z assignments vary by passage. The source key was recovered by matching passages, questions and all four options to archived inputs. Before scoring, analysis verifies each record against a SHA-256 fingerprint of the reviewed passage, question and four options. If new translations differ, review them before interpreting the audit. The denominator for preservation is all 57 questions. Both versions must have an identifiable answer and agree.
+We sampled 30 of the 100 matched passage groups with `random.Random(42).sample(sorted(groups), 30)` and kept all 57 questions. Three reviewers assessed each question in Bangla and three English versions. The English source codes X/Y/Z vary by passage.
+
+`reviewer_judgments.csv` stores 684 judgments in 228 rows. Two matching votes determine the answer. Three different votes count as `unsure`. Analysis checks the consensus against `translation_validity_audit.csv` and verifies the reviewed text and options by SHA-256. If translations change, repeat the audit on the new inputs.
+
+An answer is identifiable when two or more reviewers agree on A–D. Preservation requires the same identifiable option in Bangla and English. Both rates use all 57 questions. The [analysis commands](../README.md) save Fleiss’ κ, pairwise agreement and Cohen’s κ in `results/paper_analysis/tables/reviewer_agreement.json`.
 
 Use one archive per main model (Qwen, Gemma, Llama) and one per replication model (Qwen, Gemma). Each full run needs its original `checkpoint.json` including raw responses, input fields, predictions and session records. The repository excludes checkpoints, translations and generated tables. Fresh runs can differ in timing and model outputs.
-
-## Paper outputs
-
-Run the two analysis commands in the [main README](../README.md). Tables are saved under `results/paper_analysis/tables/`. Accuracy and contrasts are fractions unless columns specify percentages. Bootstrap intervals use 5,000 paired draws with seed 42 and resample whole passage or premise groups.
-
-| Paper | Output or source |
-|---|---|
-| Tables 1–3 | Dataset and condition manifests, run counts and contrast definitions |
-| Table 4 and Figure 3 | `condition_scores.csv`, `released_minus_nllb_ee.csv` |
-| Figure 4 and Table 7 | `effects.csv`, `condition_scores.csv` |
-| Figure 5 and Table 5 | `transitions.csv`, `audit_summary.csv`, `table_5_audit_example.csv` (full fields before excerpting) |
-| Figure 6 | `scoring_sensitivity_scores.csv` and per-response decisions for main Belebele runs |
-| Figure 7 and Table 10 | `released_minus_nllb_ee.csv`, `translation_system_comparison.csv` |
-| Figure 8 | `model_comparisons.csv` |
-| Figure 9 | `control_comparisons.csv` (released alignment, equal mean across conditions for each option shift) |
-| Figure 10 | `condition_agreement.csv` |
-| Tables 6, 8 and 9 | `compute.csv`, `audited_condition_scores.csv`, `nli_label_accuracy.csv`, `condition_scores.csv` |
-
-For diagnostic scoring, retain valid strict predictions. For rejected outputs, accept an initial uppercase A–D followed by a colon or newline, allowing whitespace. Strict scores remain primary. Timing includes evaluation sessions only. Exploratory length bins use within-model, dataset, track and condition token ranks.

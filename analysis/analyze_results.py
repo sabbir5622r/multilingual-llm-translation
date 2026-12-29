@@ -1,12 +1,14 @@
 import argparse
 import hashlib
 import json
+from collections import Counter
+from itertools import combinations
 from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import f1_score
+from sklearn.metrics import cohen_kappa_score, f1_score
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TABLES = ROOT / "results" / "paper_analysis" / "tables"
@@ -355,6 +357,33 @@ def scoring_sensitivity(frame):
     return results, scores
 
 
+def majority_vote(answers):
+    answer, count = Counter(answers).most_common(1)[0]
+    return answer if count >= 2 else "unsure"
+
+
+def reviewer_agreement(votes):
+    if votes.empty or list(votes) != ["R1", "R2", "R3"] or not votes.isin(["A", "B", "C", "D", "unsure"]).all().all():
+        raise ValueError("Expected three valid reviewer judgments per version")
+    pairs = {}
+    for left, right in combinations(votes, 2):
+        agreement = votes[left].eq(votes[right]).mean()
+        constant = pd.concat([votes[left], votes[right]]).nunique() == 1
+        kappa = None if constant else float(cohen_kappa_score(votes[left], votes[right]))
+        pairs[f"{left}-{right}"] = {"agreement": float(agreement), "cohen_kappa": kappa}
+    observed = sum(pair["agreement"] for pair in pairs.values()) / len(pairs)
+    expected = float(votes.stack().value_counts(normalize=True).pow(2).sum())
+    distinct = votes.nunique(axis=1)
+    return {
+        "judgments": votes.size,
+        "unanimous": int((distinct == 1).sum()),
+        "two_of_three": int((distinct == 2).sum()),
+        "no_majority": int((distinct == 3).sum()),
+        "fleiss_kappa": (observed - expected) / (1 - expected) if expected < 1 else None,
+        "pairs": pairs,
+    }
+
+
 def audit_tables(path, frame):
     audit = pd.read_csv(path, dtype=str, keep_default_na=False)
     sources = {"bn": "Bangla", "aligned": "Released English", "mt_nllb": "NLLB", "mt_m2m": "M2M100"}
@@ -367,6 +396,17 @@ def audit_tables(path, frame):
             or audit.duplicated(["audit_id", "version"]).any()
             or audit.groupby(["passage_group_number", "version"]).source.nunique().ne(1).any()):
         raise ValueError("Invalid audit coverage or source key")
+    keys = ["audit_id", "version"]
+    ratings = pd.read_csv(path.with_name("reviewer_judgments.csv"), dtype=str, keep_default_na=False)
+    votes = ratings.set_index(keys, verify_integrity=True)
+    if len(votes) != len(audit):
+        raise ValueError("Reviewer coverage differs from the audit")
+    votes = votes.loc[pd.MultiIndex.from_frame(audit[keys])].reset_index(drop=True)
+    agreement = reviewer_agreement(votes)
+    consensus = votes.apply(majority_vote, axis=1)
+    if not consensus.equals(audit.supported_answer):
+        raise ValueError("Stored audit answers differ from the reviewer majority")
+    audit["supported_answer"] = consensus
     inputs = frame[(frame.dataset == "belebele") & (frame.control == "main") & frame.example.isin(audit.example)]
     inputs = inputs[(inputs.condition == "EE") | ((inputs.condition == "LL") & (inputs.track == "aligned"))].copy()
     inputs["source"] = inputs.track.where(inputs.condition == "EE", "bn")
@@ -392,7 +432,7 @@ def audit_tables(path, frame):
     selected = [frame[(frame.track == track) & frame.example.isin(examples)] for track, examples in valid_by_track.items()]
     coverage = pd.DataFrame([{"track": track, "reviewed_examples": audit.audit_id.nunique(), "valid_examples": len(examples)}
                              for track, examples in valid_by_track.items()])
-    return audit, summary, coverage, pd.concat(selected, ignore_index=True)
+    return audit, summary, coverage, pd.concat(selected, ignore_index=True), agreement
 
 
 def main():
@@ -404,7 +444,8 @@ def main():
     if len(frame) != 86584:
         raise ValueError("Missing shared LL predictions")
     args.output.mkdir(parents=True, exist_ok=True)
-    audit, summary, coverage, audited = audit_tables(args.audit, frame)
+    audit, summary, coverage, audited, ratings = audit_tables(args.audit, frame)
+    (args.output / "reviewer_agreement.json").write_text(json.dumps(ratings, indent=2) + "\n", encoding="utf-8")
     agreement, nli, lengths, overlap = diagnostic_tables(frame)
     translation_comparison = translation_system_comparison(frame, args.bootstrap_repeats, args.seed)
     tables = {"condition_scores.csv": condition_scores(frame, args.bootstrap_repeats, args.seed),
