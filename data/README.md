@@ -55,7 +55,7 @@ data/
 
 ## Audit and results
 
-We sampled 30 of the 100 matched passage groups with `random.Random(42).sample(sorted(groups), 30)` and kept all 57 questions. Three reviewers assessed each question in Bangla and three English versions. The English source codes X/Y/Z vary by passage.
+We sampled 30 of the 100 matched passage groups with `random.Random(42).sample(sorted(groups), 30)` and kept all 57 questions. Three reviewers assessed each question in Bangla and three English versions. The English source codes X/Y/Z vary by passage. After completing the human audit, one reviewer cross-checked their judgments against AI-generated annotations without modifying them. The AI-generated annotations were excluded from the final aggregation.
 
 `reviewer_judgments.csv` stores 684 judgments in 228 rows. Two matching votes determine the answer. Three different votes count as `unsure`. Analysis checks the consensus against `translation_validity_audit.csv` and verifies the reviewed text and options by SHA-256. If translations change, repeat the audit on the new inputs.
 
